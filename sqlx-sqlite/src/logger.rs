@@ -56,11 +56,13 @@ impl<'q, O: Debug + Hash + Eq, R: Debug, P: Debug> QueryPlanLogger<'q, O, R, P> 
                     summary.push_str(" …");
                     format!(
                         "\n\n{}\n",
-                        sqlformat::format(
-                            &self.sql,
-                            &sqlformat::QueryParams::None,
-                            sqlformat::FormatOptions::default()
-                        )
+                        self.sql /*
+                                 sqlformat::format(
+                                     self.sql,
+                                     &sqlformat::QueryParams::None,
+                                     sqlformat::FormatOptions::default()
+                                 )
+                                 */
                     )
                 } else {
                     String::new()
