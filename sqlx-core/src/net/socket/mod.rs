@@ -191,6 +191,7 @@ pub async fn connect_tcp<Ws: WithSocket>(
         use tokio::net::TcpStream;
 
         let stream = TcpStream::connect((host, port)).await?;
+        set_keepalive(socket2::SockRef::from(&stream))?;
 
         return Ok(with_socket.with_socket(stream));
     }
@@ -208,6 +209,7 @@ pub async fn connect_tcp<Ws: WithSocket>(
             .expect("BUG: to_socket_addrs() should have returned at least one result");
 
         let stream = Async::<TcpStream>::connect(socket_addr).await?;
+        set_keepalive(socket2::SockRef::from(stream.get_ref()))?;
 
         return Ok(with_socket.with_socket(stream));
     }
@@ -216,6 +218,24 @@ pub async fn connect_tcp<Ws: WithSocket>(
     {
         crate::rt::missing_rt((host, port, with_socket))
     }
+}
+
+// Without keepalive, a query waiting on a server that vanished (host down, network cut) waits
+// until the process restarts. Probes after 60 s idle, every 10 s, fail it after the OS's probe
+// count (about 2.5 minutes), and keep NAT and load balancer entries from expiring.
+#[cfg(any(feature = "_rt-tokio", feature = "_rt-async-std"))]
+fn set_keepalive(socket: socket2::SockRef<'_>) -> io::Result<()> {
+    let keepalive = socket2::TcpKeepalive::new().with_time(std::time::Duration::from_secs(60));
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        windows
+    ))]
+    let keepalive = keepalive.with_interval(std::time::Duration::from_secs(10));
+    socket.set_tcp_keepalive(&keepalive)
 }
 
 /// Connect a Unix Domain Socket at the given path.
