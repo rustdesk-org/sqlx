@@ -50,7 +50,22 @@ pub async fn handshake<S: Socket>(
 
     if let Some(root_cert_path) = config.root_cert_path {
         let data = root_cert_path.data().await?;
-        builder.add_root_certificate(native_tls::Certificate::from_pem(&data).map_err(Error::tls)?);
+        let certs = pem_certificates(&data);
+
+        if certs.is_empty() {
+            return Err(Error::Tls(
+                format!("no certificates found in {root_cert_path}").into(),
+            ));
+        }
+
+        // As in libpq, sslrootcert replaces the system roots: with them, any publicly trusted
+        // certificate would pass verify-ca, which skips the host name.
+        builder.disable_built_in_roots(true);
+
+        for cert in certs {
+            builder
+                .add_root_certificate(native_tls::Certificate::from_pem(cert).map_err(Error::tls)?);
+        }
     }
 
     // authentication using user's key-file and its associated certificate
@@ -79,5 +94,53 @@ pub async fn handshake<S: Socket>(
                 mid_handshake = mid_handshake_;
             }
         }
+    }
+}
+
+// `Certificate::from_pem` reads only the first certificate of a bundle with OpenSSL and rejects a
+// bundle with Security.framework, so each certificate is passed to it on its own.
+fn pem_certificates(data: &[u8]) -> Vec<&[u8]> {
+    const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    const END: &[u8] = b"-----END CERTIFICATE-----";
+
+    let mut certs = Vec::new();
+    let mut rest = data;
+
+    while let Some(start) = find(rest, BEGIN) {
+        rest = &rest[start..];
+        // An unterminated block is kept so that `from_pem` reports it.
+        let end = find(rest, END).map_or(rest.len(), |end| end + END.len());
+        certs.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+
+    certs
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_certificate_of_a_bundle_is_used() {
+        let ca = include_bytes!("../../../../tests/certs/ca.crt");
+        let server = include_bytes!("../../../../tests/certs/server.crt");
+        let bundle = [&b"# comment\n"[..], server, ca].concat();
+        let der = |pem: &[u8]| {
+            native_tls::Certificate::from_pem(pem)
+                .unwrap()
+                .to_der()
+                .unwrap()
+        };
+
+        let certs: Vec<_> = pem_certificates(&bundle).into_iter().map(der).collect();
+
+        assert_eq!(certs, [der(server), der(ca)]);
     }
 }

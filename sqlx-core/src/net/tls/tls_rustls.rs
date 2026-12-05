@@ -125,9 +125,9 @@ where
         }
     } else {
         let mut cert_store = RootCertStore::empty();
-        cert_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        add_native_certs(&mut cert_store).await;
 
+        // As in libpq, sslrootcert replaces the default roots: with them, any publicly trusted
+        // certificate would pass verify-ca, which skips the host name.
         if let Some(ca) = tls_config.root_cert_path {
             let data = ca.data().await?;
 
@@ -136,6 +136,13 @@ where
                     cert.map_err(|_| Error::Tls(format!("Invalid certificate {ca}").into()))?;
                 cert_store.add(cert).map_err(|err| Error::Tls(err.into()))?;
             }
+
+            if cert_store.is_empty() {
+                return Err(Error::Tls(format!("no certificates found in {ca}").into()));
+            }
+        } else {
+            cert_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            add_native_certs(&mut cert_store).await;
         }
 
         if tls_config.accept_invalid_hostnames {
