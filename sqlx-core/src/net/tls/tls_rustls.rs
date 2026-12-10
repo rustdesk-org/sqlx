@@ -64,7 +64,17 @@ impl<S: Socket> Socket for RustlsSocket<S> {
     }
 
     fn poll_write_ready(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.poll_complete_io(cx)
+        loop {
+            match self.state.complete_io(&mut self.inner) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                // Once the peer has closed its side, rustls 0.23 returns from a blocked write
+                // without an error, and the writer would retry at once for good: wait for the
+                // socket, as for any blocked write.
+                Ok((0, 0)) if self.state.wants_write() => {}
+                ready => return Poll::Ready(ready.map(|_| ())),
+            }
+            futures_util::ready!(self.inner.poll_ready(cx))?;
+        }
     }
 
     fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
