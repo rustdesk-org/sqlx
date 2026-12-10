@@ -222,7 +222,10 @@ pub async fn connect_tcp<Ws: WithSocket>(
 
 // Without keepalive, a query waiting on a server that vanished (host down, network cut) waits
 // until the process restarts. Probes after 60 s idle, every 10 s, fail it after the OS's probe
-// count (about 2.5 minutes), and keep NAT and load balancer entries from expiring.
+// count (about 2.5 minutes), and keep NAT and load balancer entries from expiring. Keepalive does
+// not probe while sent data is unacknowledged, so a server that vanishes before acknowledging a
+// query is left to the retransmission limit (about 15 minutes on Linux); TCP_USER_TIMEOUT cuts
+// that to the same 2.5 minutes where it exists.
 #[cfg(any(feature = "_rt-tokio", feature = "_rt-async-std"))]
 fn set_keepalive(socket: socket2::SockRef<'_>) -> io::Result<()> {
     let keepalive = socket2::TcpKeepalive::new().with_time(std::time::Duration::from_secs(60));
@@ -235,7 +238,10 @@ fn set_keepalive(socket: socket2::SockRef<'_>) -> io::Result<()> {
         windows
     ))]
     let keepalive = keepalive.with_interval(std::time::Duration::from_secs(10));
-    socket.set_tcp_keepalive(&keepalive)
+    socket.set_tcp_keepalive(&keepalive)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    socket.set_tcp_user_timeout(Some(std::time::Duration::from_secs(150)))?;
+    Ok(())
 }
 
 /// Connect a Unix Domain Socket at the given path.
