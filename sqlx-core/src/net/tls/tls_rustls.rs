@@ -204,9 +204,17 @@ fn private_key_from_pem(pem: Vec<u8>) -> Result<PrivateKeyDer<'static>, Error> {
 }
 
 // The system store only adds to the bundled roots: a failure to read it must not fail the
-// connection, so whatever loaded is kept and the rest is reported once per load.
+// connection, so whatever loaded is kept and the rest is reported once per load. On Windows,
+// rustls-native-certs panics on a store entry whose key usage cannot be read.
 async fn add_native_certs(cert_store: &mut RootCertStore) {
-    let result = crate::rt::spawn_blocking(rustls_native_certs::load_native_certs).await;
+    let result = crate::rt::spawn_blocking(|| {
+        std::panic::catch_unwind(rustls_native_certs::load_native_certs)
+    })
+    .await;
+    let Ok(result) = result else {
+        tracing::debug!("the system root certificates could not be loaded");
+        return;
+    };
     let (_, ignored) = cert_store.add_parsable_certificates(result.certs);
 
     if !result.errors.is_empty() || ignored > 0 {
