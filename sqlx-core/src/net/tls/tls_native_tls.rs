@@ -104,17 +104,28 @@ fn pem_certificates(data: &[u8]) -> Vec<&[u8]> {
     const END: &[u8] = b"-----END CERTIFICATE-----";
 
     let mut certs = Vec::new();
-    let mut rest = data;
+    let mut from = 0;
 
-    while let Some(start) = find(rest, BEGIN) {
-        rest = &rest[start..];
+    while let Some(start) = find_line(data, from, BEGIN) {
         // An unterminated block is kept so that `from_pem` reports it.
-        let end = find(rest, END).map_or(rest.len(), |end| end + END.len());
-        certs.push(&rest[..end]);
-        rest = &rest[end..];
+        let end = find(&data[start..], END).map_or(data.len(), |end| start + end + END.len());
+        certs.push(&data[start..end]);
+        from = end;
     }
 
     certs
+}
+
+// A BEGIN marker counts only at the start of a line, as for OpenSSL and rustls: a certificate
+// whose BEGIN line is commented out is not trusted.
+fn find_line(data: &[u8], mut from: usize, marker: &[u8]) -> Option<usize> {
+    while let Some(at) = find(&data[from..], marker).map(|at| from + at) {
+        if at == 0 || data[at - 1] == b'\n' {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -142,5 +153,22 @@ mod tests {
         let certs: Vec<_> = pem_certificates(&bundle).into_iter().map(der).collect();
 
         assert_eq!(certs, [der(server), der(ca)]);
+    }
+
+    #[test]
+    fn a_certificate_whose_begin_line_is_commented_out_is_skipped() {
+        let ca = include_bytes!("../../../../tests/certs/ca.crt");
+        let server = include_bytes!("../../../../tests/certs/server.crt");
+        let bundle = [&b"#"[..], server, &b"  "[..], server, ca].concat();
+        let der = |pem: &[u8]| {
+            native_tls::Certificate::from_pem(pem)
+                .unwrap()
+                .to_der()
+                .unwrap()
+        };
+
+        let certs: Vec<_> = pem_certificates(&bundle).into_iter().map(der).collect();
+
+        assert_eq!(certs, [der(ca)]);
     }
 }
