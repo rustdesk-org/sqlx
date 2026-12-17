@@ -103,6 +103,8 @@ fn pem_certificates(data: &[u8]) -> Vec<&[u8]> {
     const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
     const END: &[u8] = b"-----END CERTIFICATE-----";
 
+    // OpenSSL, and so libpq, skips a UTF-8 byte order mark at the start of the file.
+    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
     let mut certs = Vec::new();
     let mut from = 0;
 
@@ -170,5 +172,21 @@ mod tests {
         let certs: Vec<_> = pem_certificates(&bundle).into_iter().map(der).collect();
 
         assert_eq!(certs, [der(ca)]);
+    }
+
+    #[test]
+    fn a_file_that_starts_with_a_byte_order_mark_is_read() {
+        let ca = include_bytes!("../../../../tests/certs/ca.crt");
+        let file = [&b"\xEF\xBB\xBF"[..], ca].concat();
+        let der = |pem: &[u8]| {
+            native_tls::Certificate::from_pem(pem)
+                .unwrap()
+                .to_der()
+                .unwrap()
+        };
+
+        let certs: Vec<_> = pem_certificates(&file).into_iter().map(der).collect();
+
+        assert!(certs == [der(ca)], "{} certificate(s) read", certs.len());
     }
 }
